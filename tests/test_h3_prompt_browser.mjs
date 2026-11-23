@@ -23,6 +23,7 @@ class Host {
     Object.defineProperty(widget, 'value', { get: options.getValue, set: options.setValue });
     this.widgets.push(widget); this.setSize(this.size); return widget;
   }
+  addCustomWidget(widget) { this.widgets.push(widget); return widget; }
   setSize(size) { this.size = size; if(this.element) { this.element.style.width = size[0]+'px'; this.element.style.height = (size[1]-60)+'px'; } this.onResize?.(size); }
   setDirtyCanvas() {}
 }
@@ -31,9 +32,10 @@ extension.beforeRegisterNodeDef(Host, {name:'SzandorMiniMaxH3Prompt'});
 window.makeNode = () => {
   const node = new Host();
   extension.getCustomWidgets().SZANDOR_H3_PROMPT(node, 'prompt', ['STRING', {default:''}]);
+  extension.getCustomWidgets().SZANDOR_H3_TIME(node, 'time', ['STRING', {default:''}]);
   node.onNodeCreated(); return node;
 };
-window.node = makeNode(); window.widget = node.widgets[0];
+window.node = makeNode(); window.widget = node.widgets[0]; window.timeWidget = node.widgets[1];
 app.graph.getNodeById = id => id === 1 ? node : { id:2, type:'LoadImage', widgets:[{name:'image',value:'reference.png'}], outputs:[{type:'IMAGE'}] };
 app.graph.serialize = () => ({nodes:[{id:1,type:'SzandorMiniMaxH3Prompt',widgets_values:[widget.value]},{id:2,type:'LoadImage',widgets_values:['reference.png']}],links:[]});
 window.ready = true;
@@ -201,10 +203,41 @@ try {
     await evaluate(`dropFiles([new File([${JSON.stringify("﻿" + JSON.stringify({ time: 5, start_time: 1, prompt: jsonPrompt }))}], 'shot01.JSON')])`);
     await settle();
     assert.equal(await evaluate("widget.value"), jsonPrompt);
-    assert.match(await evaluate("document.querySelector('.h3-clipboard-status').textContent"), /shot01\.JSON/);
+    assert.match(await evaluate("document.querySelector('.h3-clipboard-status').textContent"), /shot01\.JSON · time 5 s/);
+    // The JSON time goes to the hidden time widget (time output) and shows as a corner badge.
+    assert.equal(await evaluate("timeWidget.serializeValue()"), "5");
+    assert.equal(await evaluate("document.querySelector('.h3-time-badge').hidden"), false);
+    assert.equal(await evaluate("document.querySelector('.h3-time-value').textContent"), "⏱ 5 s");
+    assert.match(await evaluate("document.querySelector('.h3-time-badge').title"), /shot01\.JSON/);
     await evaluate(`dropFiles([new File(['png'], 'shot02.png'), new File([${JSON.stringify(JSON.stringify({ prompt: "", text: "From text key" }))}], 'shot02.json')])`);
     await settle();
     assert.equal(await evaluate("widget.value"), "From text key");
+    // A JSON without time clears the previous one.
+    assert.equal(await evaluate("timeWidget.value"), "");
+    assert.equal(await evaluate("document.querySelector('.h3-time-badge').hidden"), true);
+    // Text times, aliases and end_time − start_time, like Folder Media + Prompt Loader.
+    for (const [data, expected] of [[{ duration: "00:01:02.5" }, "62.5"], [{ czas: "5,25 sek" }, "5.25"], [{ start_time: "00:02", end_time: "7.5s" }, "5.5"], [{ time: "abc" }, ""], [{ start_time: 9, end_time: 3 }, ""]]) {
+        await evaluate(`dropFiles([new File([${JSON.stringify(JSON.stringify({ ...data, prompt: "Timed" }))}], 'timed.json')])`);
+        await settle();
+        assert.equal(await evaluate("timeWidget.value"), expected, JSON.stringify(data));
+    }
+    await evaluate(`dropFiles([new File([${JSON.stringify(JSON.stringify({ time: 4.5, prompt: "Timed" }))}], 'timed.json')])`);
+    await settle();
+    assert.equal(await evaluate("timeWidget.value"), "4.5");
+    // The time survives the workflow round-trip; a workflow value updates the badge.
+    assert.equal(await evaluate(`(() => {
+      const copy = makeNode(); copy.widgets[1].value = timeWidget.serializeValue();
+      const text = copy.element.querySelector('.h3-time-value').textContent; copy.widgets[0].onRemove(); return text;
+    })()`), "⏱ 4.5 s");
+    await evaluate("document.querySelector('.h3-time-clear').click()");
+    assert.equal(await evaluate("timeWidget.value"), "");
+    assert.equal(await evaluate("document.querySelector('.h3-time-badge').hidden"), true);
+    await evaluate("timeWidget.value = '3'");
+    assert.equal(await evaluate("document.querySelector('.h3-time-badge').hidden"), false);
+    // A .txt prompt has no time: dropping one clears the badge.
+    await evaluate("dropFiles([new File(['Plain text'], 'plain.txt')])");
+    await settle();
+    assert.equal(await evaluate("timeWidget.value"), "");
     await evaluate("widget.value = 'Before file drop'");
     await evaluate(`
       window.originalFileText = File.prototype.text;
@@ -416,7 +449,7 @@ try {
     await evaluate("widget.onRemove()");
     assert.equal(await evaluate("document.querySelectorAll('.szandor-h3-editor').length"), 0);
     assert.deepEqual(errors, []);
-    console.log("PASS: native input, find and replace (Ctrl+F, navigation, match case, replace, replace all + undo, Esc), Polish Insert hints, autocomplete (typing, keys, mouse, undo, Ctrl+Space, toggle), clipboard replacement + undo/failure/empty/race, TXT/JSON drops + Unicode/CRLF/BOM/prompt keys/undo/serialization/empty/invalid/multiple/race/failure, HTML escaping, insertion + undo, diagnostics, wrap/scroll alignment, zoomed resize, workflow round-trip, template save/load/delete/cancel, cleanup.");
+    console.log("PASS: native input, find and replace (Ctrl+F, navigation, match case, replace, replace all + undo, Esc), Polish Insert hints, autocomplete (typing, keys, mouse, undo, Ctrl+Space, toggle), clipboard replacement + undo/failure/empty/race, TXT/JSON drops + time badge/output + Unicode/CRLF/BOM/prompt keys/undo/serialization/empty/invalid/multiple/race/failure, HTML escaping, insertion + undo, diagnostics, wrap/scroll alignment, zoomed resize, workflow round-trip, template save/load/delete/cancel, cleanup.");
 } finally {
     chrome.kill();
     await new Promise(resolve => chrome.exitCode !== null ? resolve() : chrome.once("exit", resolve));

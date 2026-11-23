@@ -29,16 +29,77 @@ function element(tag, className, text) {
 // Te same pola co w Folder Media + Prompt Loader: prompt, text, positive (pierwsze niepuste).
 const JSON_PROMPT_KEYS = ["prompt", "text", "positive"];
 
-export function promptFromJson(content) {
+// Czas jak w Folder Media + Prompt Loader: time / duration / seconds / czas, a bez nich end_time − start_time.
+const JSON_TIME_KEYS = ["time", "duration", "seconds", "czas"];
+const JSON_START_KEYS = ["start_time", "start", "time_start"];
+const JSON_END_KEYS = ["end_time", "end", "time_end"];
+const TIME_WIDGET = "time";
+
+/** Liczba sekund, "5", "5.5s", "5,5 sek", "00:05.5", "01:02:03" → sekundy (float) albo null. */
+export function parseTime(value) {
+    if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
+    if (typeof value !== "string") return null;
+    const text = value.trim().toLowerCase().replaceAll(",", ".");
+    if (!text) return null;
+    if (text.includes(":")) {
+        const parts = text.split(":").map(part => part.trim());
+        if (!parts.every(part => /^\d+(\.\d+)?$/.test(part))) return null;
+        return parts.reduce((seconds, part) => seconds * 60 + Number(part), 0);
+    }
+    const match = /^(\d+(?:\.\d+)?)\s*(s|sec|sek|seconds|sekund[y]?)?$/.exec(text);
+    return match ? Number(match[1]) : null;
+}
+
+function jsonTime(data) {
+    const pick = keys => {
+        const key = keys.find(k => data[k] !== undefined && data[k] !== null);
+        return key === undefined ? null : parseTime(data[key]);
+    };
+    const time = pick(JSON_TIME_KEYS);
+    if (time !== null) return time;
+    const start = pick(JSON_START_KEYS);
+    const end = pick(JSON_END_KEYS);
+    return start !== null && end !== null && end >= start ? end - start : null;
+}
+
+/** Prompt (null bez pola prompt / text / positive) i czas (null bez pola czasu) z pliku .json. */
+export function parsePromptJson(content) {
     let data;
     try {
         data = JSON.parse(content.replace(/^﻿/, ""));
     } catch {
-        return null;
+        return { prompt: null, time: null };
     }
-    if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+    if (!data || typeof data !== "object" || Array.isArray(data)) return { prompt: null, time: null };
     const key = JSON_PROMPT_KEYS.find(k => typeof data[k] === "string" && data[k].trim());
-    return key ? data[key] : null;
+    return { prompt: key ? data[key] : null, time: jsonTime(data) };
+}
+
+/** Sekundy zapisywane w ukrytym widżecie: do 1 ms, bez zbędnych zer ("5.5", "12"). */
+export function formatSeconds(seconds) {
+    return String(Math.round(seconds * 1000) / 1000);
+}
+
+// Ukryty widżet "time": wartość trafia do workflow i do wyjścia time, a widać ją tylko jako plakietkę w edytorze.
+export function createTimeWidget(node, name, inputData) {
+    let value = typeof inputData?.[1]?.default === "string" ? inputData[1].default : "";
+    const widget = {
+        name,
+        type: "SZANDOR_H3_TIME",
+        options: { serialize: true },
+        hidden: true,
+        get value() { return value; },
+        set value(next) {
+            value = next === null || next === undefined ? "" : String(next);
+            node.szandorH3TimeChanged?.();
+        },
+        draw() {},
+        computeSize: () => [0, -4],
+        serializeValue: () => value,
+    };
+    node.addCustomWidget(widget);
+    node.szandorH3TimeChanged?.();
+    return { widget };
 }
 
 function validSize(size) {
@@ -120,10 +181,18 @@ export function createEditor(node, name, inputData) {
     const footer = element("div", "h3-footer");
     const status = element("button", "h3-status");
     status.type = "button";
+    const timeBadge = element("span", "h3-time-badge");
+    timeBadge.hidden = true;
+    const timeLabel = element("span", "h3-time-value");
+    const timeClear = element("button", "h3-time-clear", "×");
+    timeClear.type = "button";
+    timeClear.title = "Clear the time (the time output becomes 0).";
+    timeClear.setAttribute("aria-label", "Clear the time");
+    timeBadge.append(timeLabel, timeClear);
     const grip = element("div", "h3-grip", "◢");
     grip.title = "Drag to resize. The size is saved in the workflow.";
     grip.setAttribute("aria-hidden", "true");
-    footer.append(status, grip);
+    footer.append(status, timeBadge, grip);
     root.append(toolbar, find.bar, clipboardStatus, guide, surface, footer);
 
     let analysis;
@@ -179,6 +248,31 @@ export function createEditor(node, name, inputData) {
         node.setDirtyCanvas?.(true, true);
     };
     input.addEventListener("input", changed);
+
+    // Czas z przeciągniętego .json — ukryty widżet "time" (wyjście time), widoczny jako plakietka w rogu.
+    const timeWidget = () => node.widgets?.find(w => w.name === TIME_WIDGET && w !== widget);
+    let timeOrigin = "";
+    function renderTime() {
+        const seconds = parseTime(timeWidget()?.value ?? "");
+        timeBadge.hidden = seconds === null;
+        if (seconds === null) return;
+        timeLabel.textContent = `⏱ ${formatSeconds(seconds)} s`;
+        timeBadge.title = `${timeOrigin ? `Time from ${timeOrigin}` : "Time from the dropped .json file"} — sent to the time output (seconds).`;
+    }
+    function setTime(seconds, origin = "") {
+        const target = timeWidget();
+        if (!target) return;
+        timeOrigin = origin;
+        const value = seconds === null ? "" : formatSeconds(seconds);
+        if (target.value === value) { renderTime(); return; }
+        target.value = value;
+        target.callback?.(value);
+        renderTime();
+        node.graph?.change?.();
+        node.setDirtyCanvas?.(true, true);
+    }
+    node.szandorH3TimeChanged = renderTime;
+    timeClear.addEventListener("click", () => setTime(null));
     const autocomplete = createAutocomplete({ input, container: surface, enabled: autocompleteEnabled, onFallbackEdit: changed });
     input.addEventListener("input", () => { clipboardStatus.hidden = true; });
     input.addEventListener("scroll", syncScroll);
@@ -233,7 +327,8 @@ export function createEditor(node, name, inputData) {
         try {
             const content = await file.text();
             if (disposed || request !== fileRead) return;
-            const text = /\.json$/i.test(file.name) ? promptFromJson(content) : content;
+            const isJson = /\.json$/i.test(file.name);
+            const { prompt: text, time } = isJson ? parsePromptJson(content) : { prompt: content, time: null };
             if (text === null) {
                 report("The JSON file has no prompt field (nor text / positive). The prompt was not changed.");
                 return;
@@ -247,7 +342,9 @@ export function createEditor(node, name, inputData) {
                 return;
             }
             replacePrompt(text);
-            report(`Loaded: ${file.name}`);
+            // Czas należy do wczytanego pliku: .txt albo .json bez czasu czyszczą poprzedni.
+            setTime(time, file.name);
+            report(`Loaded: ${file.name}${time === null ? "" : ` · time ${formatSeconds(time)} s`}`);
         } catch {
             if (!disposed && request === fileRead) report("Could not read the file. Drop it again.");
         }
@@ -358,16 +455,18 @@ export function createEditor(node, name, inputData) {
         observer.disconnect();
         autocomplete.dispose();
         endDrag();
+        if (node.szandorH3TimeChanged === renderTime) delete node.szandorH3TimeChanged;
         return originalRemove?.apply(this, args);
     };
     render();
+    renderTime();
     return { widget, minWidth: MIN_SIZE[0], minHeight: MIN_SIZE[1] };
 }
 
 app.registerExtension({
     name: "Szandor.MiniMaxH3Prompt",
     getCustomWidgets() {
-        return { SZANDOR_H3_PROMPT: createEditor };
+        return { SZANDOR_H3_PROMPT: createEditor, SZANDOR_H3_TIME: createTimeWidget };
     },
     beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== NODE_TYPE) return;

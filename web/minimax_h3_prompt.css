@@ -86,6 +86,14 @@
 .szandor-h3-editor .h3-footer { display: flex; align-items: center; flex-shrink: 0; min-height: 27px; border-top: 1px solid #343c4d; }
 .szandor-h3-editor .h3-status { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 5px 8px; text-align: left; font: 11px system-ui, sans-serif; color: #a9b5c9; background: none; border: 0; }
 .szandor-h3-editor .h3-status:disabled { cursor: default; opacity: 1; }
+.szandor-h3-editor .h3-time-badge {
+    display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; margin-left: 4px;
+    padding: 1px 2px 1px 7px; border: 1px solid #6b5a1f; border-radius: 9px;
+    background: #2b2614; color: #ffc879; font: 11px ui-monospace, Consolas, monospace; white-space: nowrap;
+}
+.szandor-h3-editor .h3-time-badge[hidden] { display: none; }
+.szandor-h3-editor .h3-time-clear { border: 0; background: none; color: #a9b5c9; padding: 0 4px; font: 12px/1 system-ui, sans-serif; border-radius: 6px; }
+.szandor-h3-editor .h3-time-clear:hover { color: #ffffff; background: #4a3f1c; }
 .szandor-h3-editor .h3-has-issues { color: #ffc879; }
 .szandor-h3-editor .h3-grip { cursor: nwse-resize; touch-action: none; user-select: none; padding: 3px 7px; color: #a8baff; }
 @media (forced-colors: active) {
