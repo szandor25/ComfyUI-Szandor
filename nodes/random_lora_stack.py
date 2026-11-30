@@ -1,0 +1,148 @@
+"""Random LoRA Stack: keep a pool of LoRAs and apply a random subset on every run."""
+import json
+import random
+
+import comfy.sd
+import comfy.utils
+import folder_paths
+
+# Read-only reuse of the LoRA Stack helpers (list of LoRAs, trigger lookup).
+from .lora_stack_loader import _available_loras, _trigger_text, _triggers_for_lora
+
+
+STRENGTH_LIMIT = 2.0
+
+
+def _clamp_strength(value):
+    return max(0.0, min(STRENGTH_LIMIT, float(value)))
+
+
+def pick_loras(rows, count, strength_min, strength_max, seed):
+    """Return (row, strength) pairs in pool order; the same seed gives the same draw."""
+    low, high = sorted((_clamp_strength(strength_min), _clamp_strength(strength_max)))
+    rng = random.Random(seed)
+    count = max(0, min(int(count), len(rows)))
+    indexes = sorted(rng.sample(range(len(rows)), count))
+    return [(rows[index], round(rng.uniform(low, high), 2)) for index in indexes]
+
+
+class SzandorRandomLoraStack:
+    """Pick a number of LoRAs from a pool with random strengths in a chosen range."""
+
+    def __init__(self):
+        # Only the LoRAs of the last run stay cached, so memory use is bounded by lora_count.
+        self._cache = {}
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "model": ("MODEL",),
+                "clip": ("CLIP",),
+                "lora_count": ("INT", {
+                    "default": 3, "min": 1, "max": 100,
+                    "tooltip": "How many LoRAs to draw from the pool. "
+                               "If the pool is smaller, every LoRA in it is used.",
+                }),
+                "strength_min": ("FLOAT", {
+                    "default": 0.5, "min": 0.0, "max": STRENGTH_LIMIT, "step": 0.05,
+                    "tooltip": "Lowest strength a drawn LoRA can get.",
+                }),
+                "strength_max": ("FLOAT", {
+                    "default": 1.0, "min": 0.0, "max": STRENGTH_LIMIT, "step": 0.05,
+                    "tooltip": "Highest strength a drawn LoRA can get.",
+                }),
+                "seed": ("INT", {
+                    "default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF,
+                    "control_after_generate": True,
+                    "tooltip": "Drives the draw. With 'randomize' every run picks new LoRAs; "
+                               "the same seed always gives the same LoRAs and strengths.",
+                }),
+                "lora_pool": ("STRING", {"default": "[]"}),
+            },
+            "optional": {
+                "prompt": ("STRING", {"forceInput": True}),
+            },
+        }
+
+    RETURN_TYPES = ("MODEL", "CLIP", "STRING", "STRING", "STRING")
+    RETURN_NAMES = ("model", "clip", "trigger_words", "prompt_with_triggers", "selected_loras")
+    FUNCTION = "apply"
+    CATEGORY = "Szandor/LoRA"
+    DESCRIPTION = ("Keeps a pool of LoRAs and on every run applies a random selection of them "
+                   "with random strengths from the chosen range.")
+
+    @staticmethod
+    def _pool(lora_pool):
+        """Return the rows that are in the pool, after checking every one is installed."""
+        try:
+            rows = json.loads(lora_pool or "[]")
+        except (TypeError, json.JSONDecodeError) as error:
+            raise ValueError("Invalid LoRA pool data in the workflow.") from error
+        if not isinstance(rows, list):
+            raise ValueError("The LoRA pool must be a JSON array.")
+
+        available = set(_available_loras())
+        pool, seen = [], set()
+        for row in rows:
+            if not isinstance(row, dict) or not row.get("enabled", True):
+                continue
+            name = row.get("name", "")
+            if name in seen:
+                continue
+            if name not in available:
+                raise FileNotFoundError(f"LoRA not found: {name}")
+            seen.add(name)
+            pool.append(row)
+        return pool
+
+    def _load(self, paths):
+        cache = {path: self._cache.get(path) for path in paths}
+        for path, weights in cache.items():
+            if weights is None:
+                cache[path] = comfy.utils.load_torch_file(path, safe_load=True)
+        self._cache = cache
+        return cache
+
+    def apply(self, model, clip, lora_count, strength_min, strength_max, seed, lora_pool, prompt=""):
+        picks = pick_loras(self._pool(lora_pool), lora_count, strength_min, strength_max, seed)
+
+        paths = {}
+        for row, _strength in picks:
+            path = folder_paths.get_full_path("loras", row["name"])
+            if not path:
+                raise FileNotFoundError(f"LoRA not found: {row['name']}")
+            paths[row["name"]] = path
+        weights = self._load(paths.values())
+
+        triggers = []
+        for row, strength in picks:
+            if strength > 0:
+                model, clip = comfy.sd.load_lora_for_models(
+                    model, clip, weights[paths[row["name"]]], strength, strength,
+                )
+            if row.get("use_trigger", False):
+                trigger = row.get("trigger")
+                if trigger is None:
+                    trigger = _triggers_for_lora(row["name"])["trigger"]
+                trigger = _trigger_text(trigger)
+                if trigger and trigger not in triggers:
+                    triggers.append(trigger)
+
+        trigger_words = ", ".join(triggers)
+        combined_prompt = ", ".join(part for part in (trigger_words, prompt) if part)
+        selected = [{"name": row["name"], "strength": strength} for row, strength in picks]
+        summary = "\n".join(f"{item['name']}: {item['strength']:.2f}" for item in selected)
+        if selected:
+            print("[Szandor Random LoRA] " + ", ".join(
+                f"{item['name']} ({item['strength']:.2f})" for item in selected))
+        else:
+            print("[Szandor Random LoRA] The pool is empty; the model is unchanged.")
+        return {
+            "ui": {"szandor_random_loras": selected},
+            "result": (model, clip, trigger_words, combined_prompt, summary),
+        }
+
+
+NODE_CLASS_MAPPINGS = {"SzandorRandomLoraStack": SzandorRandomLoraStack}
+NODE_DISPLAY_NAME_MAPPINGS = {"SzandorRandomLoraStack": "Random LoRA Stack (Szandor)"}
