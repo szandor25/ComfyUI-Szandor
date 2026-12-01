@@ -1,5 +1,6 @@
 """Random LoRA Stack: keep a pool of LoRAs and apply a random subset on every run."""
 import json
+import math
 import random
 
 import comfy.sd
@@ -17,13 +18,29 @@ def _clamp_strength(value):
     return max(0.0, min(STRENGTH_LIMIT, float(value)))
 
 
+def _row_range(row):
+    """Return the row's own (low, high) strength range, or None to use the node's range."""
+    values = (row.get("strength_min"), row.get("strength_max"))
+    if not all(isinstance(value, (int, float)) and not isinstance(value, bool)
+               and math.isfinite(value) for value in values):
+        return None
+    return tuple(sorted(_clamp_strength(value) for value in values))
+
+
 def pick_loras(rows, count, strength_min, strength_max, seed):
-    """Return (row, strength) pairs in pool order; the same seed gives the same draw."""
-    low, high = sorted((_clamp_strength(strength_min), _clamp_strength(strength_max)))
+    """Return (row, strength) pairs in pool order; the same seed gives the same draw.
+
+    Each row may carry its own strength_min / strength_max; otherwise the node's range applies.
+    """
+    node_range = tuple(sorted((_clamp_strength(strength_min), _clamp_strength(strength_max))))
     rng = random.Random(seed)
     count = max(0, min(int(count), len(rows)))
     indexes = sorted(rng.sample(range(len(rows)), count))
-    return [(rows[index], round(rng.uniform(low, high), 2)) for index in indexes]
+    picks = []
+    for index in indexes:
+        low, high = _row_range(rows[index]) or node_range
+        picks.append((rows[index], round(rng.uniform(low, high), 2)))
+    return picks
 
 
 class SzandorRandomLoraStack:
@@ -46,11 +63,11 @@ class SzandorRandomLoraStack:
                 }),
                 "strength_min": ("FLOAT", {
                     "default": 0.5, "min": 0.0, "max": STRENGTH_LIMIT, "step": 0.05,
-                    "tooltip": "Lowest strength a drawn LoRA can get.",
+                    "tooltip": "Lowest strength a drawn LoRA can get, unless the LoRA has its own range in the pool.",
                 }),
                 "strength_max": ("FLOAT", {
                     "default": 1.0, "min": 0.0, "max": STRENGTH_LIMIT, "step": 0.05,
-                    "tooltip": "Highest strength a drawn LoRA can get.",
+                    "tooltip": "Highest strength a drawn LoRA can get, unless the LoRA has its own range in the pool.",
                 }),
                 "seed": ("INT", {
                     "default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF,
@@ -70,7 +87,7 @@ class SzandorRandomLoraStack:
     FUNCTION = "apply"
     CATEGORY = "Szandor/LoRA"
     DESCRIPTION = ("Keeps a pool of LoRAs and on every run applies a random selection of them "
-                   "with random strengths from the chosen range.")
+                   "with random strengths from the node's range or each LoRA's own range.")
 
     @staticmethod
     def _pool(lora_pool):

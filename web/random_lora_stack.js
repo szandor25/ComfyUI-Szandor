@@ -9,7 +9,9 @@ const WIDGET_NAME = "lora_pool";
 const ROW_HEIGHT = 64;
 const HEADER_HEIGHT = 30;
 const BUTTON_HEIGHT = 38;
-const MIN_WIDTH = 460;
+const MIN_WIDTH = 520;
+const STRENGTH_MIN = 0;
+const STRENGTH_MAX = 2;
 const POOL_COLOR = "#35b86b";
 const PICKED_COLOR = "#e0b84f";
 const ACCENT = "#cbbcff";
@@ -207,6 +209,82 @@ function editTrigger(row, onSave) {
     input.focus();
 }
 
+function clampStrength(value) {
+    return Math.max(STRENGTH_MIN, Math.min(STRENGTH_MAX, Math.round(value * 100) / 100));
+}
+
+function parseStrength(text) {
+    const value = Number(String(text ?? "").trim().replace(",", "."));
+    return String(text ?? "").trim() !== "" && Number.isFinite(value) ? clampStrength(value) : null;
+}
+
+// A row's own strength range, or null when the row uses the node's range.
+function rowRange(row) {
+    const low = typeof row?.strength_min === "number" ? row.strength_min : NaN;
+    const high = typeof row?.strength_max === "number" ? row.strength_max : NaN;
+    if (!Number.isFinite(low) || !Number.isFinite(high)) return null;
+    return [clampStrength(Math.min(low, high)), clampStrength(Math.max(low, high))];
+}
+
+function editRange(row, onSave) {
+    const { backdrop, panel } = makeDialog("LoRA strength range");
+    const close = () => backdrop.remove();
+    const title = document.createElement("strong");
+    title.textContent = row.name;
+    title.style.overflowWrap = "anywhere";
+    const info = document.createElement("div");
+    info.style.cssText = "color:#aaa;font-size:12px";
+    info.textContent = `Strength range for this LoRA only (${STRENGTH_MIN}–${STRENGTH_MAX}). `
+        + "\"Use node range\" goes back to strength_min / strength_max set on the node.";
+    const range = rowRange(row);
+    const fields = document.createElement("div");
+    fields.style.cssText = "display:flex;gap:12px;flex-wrap:wrap";
+    const makeField = (label, value) => {
+        const wrapper = document.createElement("label");
+        wrapper.textContent = label;
+        wrapper.style.cssText = "display:flex;flex-direction:column;gap:6px;flex:1;min-width:120px";
+        const input = document.createElement("input");
+        input.inputMode = "decimal";
+        input.value = value == null ? "" : value.toFixed(2);
+        input.placeholder = "e.g. 0.6";
+        input.setAttribute("aria-label", label);
+        input.style.cssText = "padding:9px 10px;color:#eee;background:#171717;border:1px solid #666;border-radius:6px;font-size:14px";
+        wrapper.appendChild(input);
+        fields.appendChild(wrapper);
+        return input;
+    };
+    const minInput = makeField("Min", range?.[0]);
+    const maxInput = makeField("Max", range?.[1]);
+    const status = document.createElement("div");
+    status.style.cssText = "color:#ffaaaa;font-size:12px;min-height:16px";
+    const save = () => {
+        const low = parseStrength(minInput.value);
+        const high = parseStrength(maxInput.value);
+        if (low == null || high == null) {
+            status.textContent = "Enter both values as numbers, for example 0.4 and 0,8.";
+            return;
+        }
+        onSave(Math.min(low, high), Math.max(low, high));
+        close();
+    };
+    const buttons = document.createElement("div");
+    buttons.style.cssText = "display:flex;gap:8px;flex-wrap:wrap";
+    buttons.append(
+        makeButton("Save", save, true),
+        makeButton("Use node range", () => { onSave(null, null); close(); }),
+        makeButton("Cancel", close),
+    );
+    panel.onkeydown = event => {
+        event.stopPropagation();
+        if (event.key === "Escape") close();
+        if (event.key === "Enter") save();
+    };
+    backdrop.onpointerdown = event => { if (event.target === backdrop) close(); };
+    panel.append(title, info, fields, status, buttons);
+    minInput.focus();
+    minInput.select();
+}
+
 function parsePool(value) {
     let rows;
     try { rows = JSON.parse(value || "[]"); } catch { return []; }
@@ -214,12 +292,17 @@ function parsePool(value) {
     const seen = new Set();
     return rows
         .filter(row => row && typeof row.name === "string" && row.name && !seen.has(row.name) && seen.add(row.name))
-        .map(row => ({
-            name: row.name,
-            enabled: row.enabled !== false,
-            trigger: typeof row.trigger === "string" ? row.trigger : null,
-            use_trigger: row.use_trigger === true,
-        }));
+        .map(row => {
+            const range = rowRange(row);
+            return {
+                name: row.name,
+                enabled: row.enabled !== false,
+                trigger: typeof row.trigger === "string" ? row.trigger : null,
+                use_trigger: row.use_trigger === true,
+                strength_min: range ? range[0] : null,
+                strength_max: range ? range[1] : null,
+            };
+        });
 }
 
 function shorten(ctx, text, maxWidth) {
@@ -349,7 +432,17 @@ function makePoolWidget(node, initialValue) {
                 ctx.font = "13px sans-serif";
                 ctx.fillStyle = row.missing ? "#ffaaaa" : row.enabled ? "#eee" : "#777";
                 const label = row.missing ? `${row.name} — file missing` : row.name;
-                ctx.fillText(shorten(ctx, label, width - 250), 56, middle);
+                ctx.fillText(shorten(ctx, label, width - 374), 56, middle);
+
+                // Strength range: the row's own range, or the node's strength_min / strength_max.
+                const range = rowRange(row);
+                pill(ctx, width - 306, middle - 11, 108, 22,
+                    range ? "#3b3352" : "#262626", range ? "#9c84cb" : "#555");
+                ctx.textAlign = "center";
+                ctx.font = range ? "bold 11px monospace" : "11px sans-serif";
+                ctx.fillStyle = range ? (row.enabled ? ACCENT : "#777") : "#888";
+                ctx.fillText(range ? `${range[0].toFixed(2)}–${range[1].toFixed(2)}` : "node range",
+                    width - 252, middle);
 
                 const thumbX = width - 186;
                 ctx.fillStyle = "#171717";
@@ -460,11 +553,18 @@ function makePoolWidget(node, initialValue) {
                     this.rows.splice(index, 1);
                     hidePreview();
                     this.sync();
-                } else if (x > 50 && x < width - 192) {
+                } else if (x >= width - 308 && x <= width - 196) {
+                    editRange(row, (low, high) => {
+                        row.strength_min = low;
+                        row.strength_max = high;
+                        this.sync();
+                    });
+                } else if (x > 50 && x < width - 310) {
                     const excluded = new Set(this.rows.map(item => item.name));
                     const chosen = await chooseLoras(excluded, false);
                     if (chosen?.length && !this.rows.some(item => item.name === chosen[0])) {
                         Object.assign(row, { name: chosen[0], trigger: null, use_trigger: false,
+                            strength_min: null, strength_max: null,
                             thumbnail: null, triggerError: false, missing: false });
                         this.prepare(row);
                         this.sync();
@@ -478,7 +578,8 @@ function makePoolWidget(node, initialValue) {
                 const chosen = await chooseLoras(new Set(this.rows.map(row => row.name)), true);
                 for (const name of chosen ?? []) {
                     if (this.rows.some(row => row.name === name)) continue;
-                    const row = { name, enabled: true, trigger: null, use_trigger: false };
+                    const row = { name, enabled: true, trigger: null, use_trigger: false,
+                        strength_min: null, strength_max: null };
                     this.rows.push(row);
                     this.prepare(row);
                 }
@@ -489,9 +590,13 @@ function makePoolWidget(node, initialValue) {
         },
 
         serializeValue() {
-            return JSON.stringify(this.rows.map(({ name, enabled, trigger, use_trigger }) => ({
-                name, enabled, trigger, use_trigger,
-            })));
+            return JSON.stringify(this.rows.map(row => {
+                const range = rowRange(row);
+                return {
+                    name: row.name, enabled: row.enabled, trigger: row.trigger, use_trigger: row.use_trigger,
+                    ...(range ? { strength_min: range[0], strength_max: range[1] } : {}),
+                };
+            }));
         },
     };
 

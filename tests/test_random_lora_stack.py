@@ -89,6 +89,40 @@ class RandomLoraStackTests(unittest.TestCase):
         fixed = self.run_node(pool(), low=0.8, high=0.8)["ui"]["szandor_random_loras"]
         self.assertEqual([item["strength"] for item in fixed], [0.8, 0.8, 0.8])
 
+    def test_per_lora_range_overrides_node_range(self):
+        rows = pool(2)
+        rows[0].update(strength_min=1.6, strength_max=1.2)
+        for seed in range(30):
+            picked = {item["name"]: item["strength"]
+                      for item in self.run_node(rows, count=2, seed=seed)["ui"]["szandor_random_loras"]}
+            self.assertTrue(1.2 <= picked["lora0.safetensors"] <= 1.6)
+            self.assertTrue(0.5 <= picked["lora1.safetensors"] <= 1.0)
+        rows[0].update(strength_min=0.9, strength_max=0.9)
+        self.assertEqual(self.run_node(rows, count=2)["ui"]["szandor_random_loras"][0]["strength"], 0.9)
+
+    def test_incomplete_or_invalid_row_range_uses_node_range(self):
+        for changes in ({"strength_min": 1.8}, {"strength_min": "1.8", "strength_max": 1.9},
+                        {"strength_min": True, "strength_max": 1.9},
+                        {"strength_min": float("nan"), "strength_max": 1.9},
+                        {"strength_min": None, "strength_max": None}):
+            rows = pool(1)
+            rows[0].update(changes)
+            for seed in range(10):
+                strength = self.run_node(rows, seed=seed)["ui"]["szandor_random_loras"][0]["strength"]
+                self.assertTrue(0.5 <= strength <= 1.0, changes)
+        rows = pool(1)
+        rows[0].update(strength_min=-3, strength_max=9)
+        strength = self.run_node(rows)["ui"]["szandor_random_loras"][0]["strength"]
+        self.assertTrue(0.0 <= strength <= 2.0)
+
+    def test_rows_without_own_range_keep_the_same_draw_for_a_seed(self):
+        before = self.module.pick_loras(pool(), 3, 0.5, 1.0, 7)
+        rows = pool()
+        rows[9].update(strength_min=0.1, strength_max=0.2)
+        after = self.module.pick_loras(rows, 3, 0.5, 1.0, 7)
+        self.assertEqual([(row["name"], s) for row, s in before if row["name"] != "lora9.safetensors"],
+                         [(row["name"], s) for row, s in after if row["name"] != "lora9.safetensors"])
+
     def test_unchecked_trigger_not_added_and_empty_pool_passes_through(self):
         result = self.run_node(pool(use_trigger=False))["result"]
         self.assertEqual(result[2:4], ("", "portrait"))

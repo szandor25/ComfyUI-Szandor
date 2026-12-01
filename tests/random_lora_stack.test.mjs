@@ -40,6 +40,80 @@ test("pool survives a workflow round trip and fills missing triggers", async () 
     assert.deepEqual(JSON.parse(widget.serializeValue()), [rows[0], { ...rows[1], trigger: "detected" }]);
 });
 
+test("per-LoRA strength range is saved, edited, cleared and validated", async () => {
+    const { context, node } = setup();
+    const widget = context.makeWidget(node, JSON.stringify([
+        { name: "a.safetensors", trigger: "", strength_min: 1.4, strength_max: 0.6 },
+        { name: "b.safetensors", trigger: "", strength_min: 5 },
+        { name: "c.safetensors", trigger: "", strength_min: -1, strength_max: "1" },
+    ]));
+    const saved = () => JSON.parse(widget.serializeValue());
+    assert.deepEqual([saved()[0].strength_min, saved()[0].strength_max], [0.6, 1.4]);
+    assert.equal("strength_min" in saved()[1], false);
+    assert.equal("strength_min" in saved()[2], false);
+
+    vm.runInContext("editRange = (row, save) => save(...globalThis.answer)", context);
+    context.answer = [0.3, 0.55];
+    await widget.mouse({ type: "pointerdown" }, [460 - 252, 30 + 64 + 21]);
+    assert.deepEqual([saved()[1].strength_min, saved()[1].strength_max], [0.3, 0.55]);
+    context.answer = [null, null];
+    await widget.mouse({ type: "pointerdown" }, [460 - 252, 30 + 21]);
+    assert.equal("strength_min" in saved()[0], false);
+
+    const labels = [];
+    const ctx = new Proxy({
+        measureText: text => ({ width: text.length * 6 }),
+        fillText: text => labels.push(text),
+    }, { get: (target, key) => target[key] ?? (() => {}) });
+    widget.draw(ctx, node, 520, 0);
+    assert.ok(labels.includes("0.30–0.55"));
+    assert.equal(labels.filter(text => text === "node range").length, 2);
+});
+
+test("range dialog accepts commas, rejects bad input and can reset to the node range", () => {
+    const { context } = setup();
+    class Element {
+        children = []; style = {}; value = "";
+        constructor(tag) { this.tag = tag; }
+        append(...children) { this.children.push(...children); }
+        appendChild(child) { this.children.push(child); }
+        setAttribute() {} focus() {} select() {} remove() { this.removed = true; }
+    }
+    context.document = { body: new Element("body"), createElement: tag => new Element(tag) };
+    const results = [];
+    const open = row => {
+        vm.runInContext("editRange", context)(row, (low, high) => results.push([low, high]));
+        const backdrop = context.document.body.children.at(-1);
+        const panel = backdrop.children[0];
+        const [minInput, maxInput] = panel.children[2].children.map(label => label.children[0]);
+        const button = text => panel.children[4].children.find(item => item.textContent === text);
+        return { backdrop, panel, minInput, maxInput, button };
+    };
+
+    const first = open({ name: "a", strength_min: 0.4, strength_max: 0.8 });
+    assert.equal(first.minInput.value, "0.40");
+    assert.equal(first.maxInput.value, "0.80");
+    first.minInput.value = "1,2";
+    first.maxInput.value = "abc";
+    first.button("Save").onclick();
+    assert.equal(results.length, 0);
+    assert.notEqual(first.panel.children[3].textContent, "");
+    first.maxInput.value = "0,7";
+    first.button("Save").onclick();
+    assert.deepEqual(results.at(-1), [0.7, 1.2]);
+    assert.equal(first.backdrop.removed, true);
+
+    const second = open({ name: "b" });
+    assert.equal(second.minInput.value, "");
+    second.minInput.value = "-1";
+    second.maxInput.value = "7";
+    second.button("Save").onclick();
+    assert.deepEqual(results.at(-1), [0, 2]);
+
+    open({ name: "c", strength_min: 1, strength_max: 1 }).button("Use node range").onclick();
+    assert.deepEqual(results.at(-1), [null, null]);
+});
+
 test("toggles, trigger checkbox and removal hit the right row", async () => {
     const { context, node } = setup();
     const widget = context.makeWidget(node, JSON.stringify([
