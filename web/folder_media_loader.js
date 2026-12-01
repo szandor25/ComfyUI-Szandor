@@ -16,7 +16,7 @@ const PROMPT_VIEW_PROPERTY = "szandorFmlPromptView";
 const NO_PROMPT = "(no prompt)";
 const TIME_OUTPUT_NAMES = ["time", "start_time", "end_time"];
 const BADGES = [["image", "IMG"], ["video", "VIDEO"], ["audio", "AUDIO"], ["txt", "TXT"], ["json", "JSON"]];
-const DROP_EXTENSIONS = /\.(png|jpe?g|webp|bmp|gif|tiff?|mp4|webm|mov|mkv|avi|m4v|gifv|wav|mp3|flac|ogg|m4a|aac|opus|txt|json)$/i;
+const DROP_EXTENSIONS = /\.(png|jpe?g|webp|avif|bmp|gif|tiff?|mp4|webm|mov|mkv|avi|m4v|gifv|wav|mp3|flac|ogg|m4a|aac|opus|txt|json)$/i;
 
 function hasFiles(event) {
     return Array.from(event.dataTransfer?.types ?? []).includes("Files");

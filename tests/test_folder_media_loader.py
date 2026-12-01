@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 import numpy as np
 import torch  # noqa: F401 — import before patch.dict so it is not unloaded between tests
-from PIL import Image
+from PIL import Image, features
 
 try:
     import av
@@ -221,6 +221,17 @@ class LoadTests(unittest.TestCase):
         self.assertAlmostEqual(audio["waveform"].shape[-1] / audio["sample_rate"], 5.0)
         self.assertEqual((prompt, time, frames, seed, name, index, count), ("image prompt", 5.0, 120, 0, "01_img", 0, 3))
         self.assertEqual((start, end), (0.0, 5.0))
+
+    @unittest.skipUnless(features.check("avif"), "Pillow built without AVIF")
+    def test_avif_image_item(self):
+        Image.new("RGB", (40, 24), (0, 0, 255)).save(self.dir / "00_avif.avif")
+        (self.dir / "00_avif.txt").write_text("avif prompt", encoding="utf-8")
+        image, video, _, prompt, *_rest = self.run_node(0, used=(0, 3))
+        self.assertEqual(tuple(image.shape), (1, 24, 40, 3))
+        self.assertGreater(float(image[..., 2].mean()), 0.8)
+        self.assertIsNone(video)
+        self.assertEqual(prompt, "avif prompt")
+        self.assertEqual(self.m.filter_items(self.m.scan_directory(str(self.dir)), "images")[0]["image"], "00_avif.avif")
 
     def test_video_item_first_frame_audio_track_and_json_time(self):
         image, video, audio, prompt, time, frames, *_ = self.run_node(4)

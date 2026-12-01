@@ -9,6 +9,7 @@ import hashlib
 import io
 import json
 import math
+import mimetypes
 import os
 import re
 
@@ -37,7 +38,17 @@ except Exception:  # starsze ComfyUI
     except Exception:
         VideoFromFile = None
 
-IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff")
+try:  # Pillow < 11.2 czyta AVIF tylko z wtyczką pillow-avif-plugin (jeśli jest zainstalowana).
+    from PIL import features as _pil_features
+    if not _pil_features.check("avif"):
+        import pillow_avif  # noqa: F401
+except Exception:
+    pass
+
+# Windows nie zawsze zna typ .avif, a podgląd w przeglądarce potrzebuje poprawnego Content-Type.
+mimetypes.add_type("image/avif", ".avif")
+
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".avif", ".bmp", ".gif", ".tif", ".tiff")
 VIDEO_EXTENSIONS = (".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v", ".gifv")
 AUDIO_EXTENSIONS = (".wav", ".mp3", ".flac", ".ogg", ".m4a", ".aac", ".opus")
 PROMPT_EXTENSIONS = (".txt", ".json")

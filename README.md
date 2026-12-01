@@ -142,6 +142,7 @@ W katalogu zainstalowanego zestawu wykonaj `git pull --ff-only`, następnie zres
 
 ## 📝 Ostatnie zmiany
 
+*   **2026-12-01 — Folder Media Loader: AVIF**: obrazy `.avif` są wczytywane, podglądane i przyjmowane przy przeciąganiu jak PNG / JPG / WEBP (wymaga Pillow 11.2+ albo pakietu `pillow-avif-plugin`).
 *   **2026-12-01 — Random LoRA Stack: zakres siły dla każdej LoRA**: w wierszu puli można ustawić własny zakres Min–Max, który zastępuje zakres noda dla tej LoRA.
 *   **2026-11-30 — Random LoRA Stack**: nowy node losujący przy każdym uruchomieniu wybraną liczbę LoRA z puli, z losową siłą z ustawionego zakresu; wylosowane LoRA są podświetlone na nodzie i dostępne na wyjściu `selected_loras`.
 *   **2026-11-23 — Edytor H3: czas z JSON**: czas z przeciągniętego `.json` widać jako plakietkę `⏱` w rogu edytora i trafia na nowe wyjście `time` (sekundy).
@@ -311,6 +312,7 @@ Run `git pull --ff-only` inside the installed repository, restart ComfyUI, and r
 
 ## 📝 Recent changes
 
+*   **2026-12-01 — Folder Media Loader: AVIF**: `.avif` images are loaded, previewed and accepted on drop like PNG / JPG / WEBP (requires Pillow 11.2+ or the `pillow-avif-plugin` package).
 *   **2026-12-01 — Random LoRA Stack: per-LoRA strength range**: each row in the pool can have its own Min–Max range that replaces the node's range for that LoRA.
 *   **2026-11-30 — Random LoRA Stack**: a new node that draws a chosen number of LoRAs from a pool on every run, each with a random strength from the set range; the drawn LoRAs are highlighted on the node and listed on the `selected_loras` output.
 *   **2026-11-23 — H3 editor: time from JSON**: the time from a dropped `.json` shows as a `⏱` badge in the editor's corner and goes to the new `time` output (seconds).
