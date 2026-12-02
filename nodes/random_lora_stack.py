@@ -12,6 +12,7 @@ from .lora_stack_loader import _available_loras, _trigger_text, _triggers_for_lo
 
 
 STRENGTH_LIMIT = 2.0
+FINEST_STEP = 0.01
 
 
 def _clamp_strength(value):
@@ -27,11 +28,22 @@ def _row_range(row):
     return tuple(sorted(_clamp_strength(value) for value in values))
 
 
-def pick_loras(rows, count, strength_min, strength_max, seed):
+def _draw_strength(rng, low, high, step):
+    """Draw a strength from low, low + step, low + 2*step, ... up to high."""
+    if step <= FINEST_STEP + 1e-9:
+        # The finest step keeps the original continuous draw, so saved seeds give the same result.
+        return round(rng.uniform(low, high), 2)
+    steps = math.floor((high - low) / step + 1e-9)
+    return round(min(high, low + rng.randint(0, steps) * step), 2)
+
+
+def pick_loras(rows, count, strength_min, strength_max, seed, strength_step=FINEST_STEP):
     """Return (row, strength) pairs in pool order; the same seed gives the same draw.
 
     Each row may carry its own strength_min / strength_max; otherwise the node's range applies.
+    Strengths are drawn from the range minimum in increments of strength_step.
     """
+    step = max(FINEST_STEP, min(STRENGTH_LIMIT, float(strength_step)))
     node_range = tuple(sorted((_clamp_strength(strength_min), _clamp_strength(strength_max))))
     rng = random.Random(seed)
     count = max(0, min(int(count), len(rows)))
@@ -39,7 +51,7 @@ def pick_loras(rows, count, strength_min, strength_max, seed):
     picks = []
     for index in indexes:
         low, high = _row_range(rows[index]) or node_range
-        picks.append((rows[index], round(rng.uniform(low, high), 2)))
+        picks.append((rows[index], _draw_strength(rng, low, high, step)))
     return picks
 
 
@@ -79,6 +91,13 @@ class SzandorRandomLoraStack:
             },
             "optional": {
                 "prompt": ("STRING", {"forceInput": True}),
+                # Optional so older workflows and API prompts without it keep working.
+                "strength_step": ("FLOAT", {
+                    "default": FINEST_STEP, "min": FINEST_STEP, "max": STRENGTH_LIMIT, "step": 0.01,
+                    "tooltip": "Strength increment. Strengths are drawn from the range minimum in "
+                               "steps of this size, e.g. 0.5 with a 0.5–1.5 range gives only "
+                               "0.5, 1.0 or 1.5. Also applies to each LoRA's own range.",
+                }),
             },
         }
 
@@ -121,8 +140,10 @@ class SzandorRandomLoraStack:
         self._cache = cache
         return cache
 
-    def apply(self, model, clip, lora_count, strength_min, strength_max, seed, lora_pool, prompt=""):
-        picks = pick_loras(self._pool(lora_pool), lora_count, strength_min, strength_max, seed)
+    def apply(self, model, clip, lora_count, strength_min, strength_max, seed, lora_pool, prompt="",
+              strength_step=FINEST_STEP):
+        picks = pick_loras(self._pool(lora_pool), lora_count, strength_min, strength_max, seed,
+                           strength_step)
 
         paths = {}
         for row, _strength in picks:

@@ -6,6 +6,8 @@ import { api } from "../../scripts/api.js";
 
 const NODE_TYPE = "SzandorRandomLoraStack";
 const WIDGET_NAME = "lora_pool";
+const STEP_WIDGET = "strength_step";
+const DEFAULT_STEP = 0.01;
 const ROW_HEIGHT = 64;
 const HEADER_HEIGHT = 30;
 const BUTTON_HEIGHT = 38;
@@ -235,6 +237,7 @@ function editRange(row, onSave) {
     const info = document.createElement("div");
     info.style.cssText = "color:#aaa;font-size:12px";
     info.textContent = `Strength range for this LoRA only (${STRENGTH_MIN}–${STRENGTH_MAX}). `
+        + "Strengths go up from Min in steps of the node's strength_step. "
         + "\"Use node range\" goes back to strength_min / strength_max set on the node.";
     const range = rowRange(row);
     const fields = document.createElement("div");
@@ -605,6 +608,17 @@ function makePoolWidget(node, initialValue) {
     return widget;
 }
 
+// Workflows saved before strength_step existed have one value fewer. They are restored by
+// position, which shifts the seed, its control and the pool; put each value back by name.
+function migrateWidgetValues(node, info) {
+    const values = info?.widgets_values;
+    const widgets = node.widgets ?? [];
+    const step = widgets.find(item => item.name === STEP_WIDGET);
+    if (!step || !Array.isArray(values) || values.length !== widgets.length - 1) return;
+    widgets.filter(item => item !== step).forEach((item, index) => { item.value = values[index]; });
+    step.value = DEFAULT_STEP;
+}
+
 app.registerExtension({
     name: "Szandor.RandomLoraStack",
 
@@ -641,6 +655,13 @@ app.registerExtension({
             const oldIndex = this.widgets?.findIndex(widget => widget.name === WIDGET_NAME) ?? -1;
             const oldValue = oldIndex >= 0 ? this.widgets[oldIndex].value : "[]";
             if (oldIndex >= 0) this.widgets.splice(oldIndex, 1);
+            // Show the strength step right after the strength range instead of after the seed.
+            const stepIndex = this.widgets?.findIndex(item => item.name === STEP_WIDGET) ?? -1;
+            if (stepIndex >= 0) {
+                const [step] = this.widgets.splice(stepIndex, 1);
+                const maxIndex = this.widgets.findIndex(item => item.name === "strength_max");
+                this.widgets.splice(maxIndex >= 0 ? maxIndex + 1 : stepIndex, 0, step);
+            }
             const widget = makePoolWidget(this, oldValue);
             this.widgets.push(widget);
             this._szandorRandomLoraWidget = widget;
@@ -648,8 +669,9 @@ app.registerExtension({
         };
 
         const originalConfigure = nodeType.prototype.onConfigure;
-        nodeType.prototype.onConfigure = function () {
+        nodeType.prototype.onConfigure = function (info) {
             originalConfigure?.apply(this, arguments);
+            migrateWidgetValues(this, info);
             this._szandorRandomLoraWidget?.setRowsFromValue();
         };
 

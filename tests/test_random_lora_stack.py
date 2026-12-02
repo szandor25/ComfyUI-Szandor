@@ -123,6 +123,43 @@ class RandomLoraStackTests(unittest.TestCase):
         self.assertEqual([(row["name"], s) for row, s in before if row["name"] != "lora9.safetensors"],
                          [(row["name"], s) for row, s in after if row["name"] != "lora9.safetensors"])
 
+    def strengths(self, rows=None, seeds=range(200), **options):
+        found = set()
+        for seed in seeds:
+            output = self.node.apply([], "clip", options.get("count", 3), options.get("low", 0.5),
+                                     options.get("high", 1.5), seed, json.dumps(rows or pool()),
+                                     "", options.get("step", 0.5))
+            found.update(item["strength"] for item in output["ui"]["szandor_random_loras"])
+        return found
+
+    def test_step_limits_strengths_to_increments_from_the_range_minimum(self):
+        self.assertEqual(self.strengths(), {0.5, 1.0, 1.5})
+        self.assertEqual(self.strengths(low=0.3, high=1.3), {0.3, 0.8, 1.3})
+        self.assertEqual(self.strengths(low=0.3, high=1.2), {0.3, 0.8})
+        self.assertEqual(self.strengths(low=0.2, high=1.0, step=0.25), {0.2, 0.45, 0.7, 0.95})
+        self.assertEqual(self.strengths(low=0.6, high=0.9), {0.6})
+        self.assertEqual(self.strengths(low=1.5, high=0.5), {0.5, 1.0, 1.5})
+
+    def test_step_applies_to_each_loras_own_range(self):
+        rows = pool(1)
+        rows[0].update(strength_min=0.2, strength_max=1.0)
+        self.assertEqual(self.strengths(rows, step=0.4), {0.2, 0.6, 1.0})
+
+    def test_out_of_range_steps_are_clamped(self):
+        self.assertEqual(self.strengths(step=5), {0.5})
+        values = self.strengths(step=0, seeds=range(30))
+        self.assertTrue(all(0.5 <= value <= 1.5 for value in values))
+        self.assertGreater(len(values), 20)
+
+    def test_default_step_keeps_previous_draws_for_saved_seeds(self):
+        import random
+        for seed in range(20):
+            rng = random.Random(seed)
+            indexes = sorted(rng.sample(range(10), 3))
+            expected = [(f"lora{i}.safetensors", round(rng.uniform(0.5, 1.0), 2)) for i in indexes]
+            picked = self.run_node(pool(), seed=seed)["ui"]["szandor_random_loras"]
+            self.assertEqual([(item["name"], item["strength"]) for item in picked], expected)
+
     def test_unchecked_trigger_not_added_and_empty_pool_passes_through(self):
         result = self.run_node(pool(use_trigger=False))["result"]
         self.assertEqual(result[2:4], ("", "portrait"))

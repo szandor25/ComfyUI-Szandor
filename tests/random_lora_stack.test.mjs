@@ -160,3 +160,42 @@ test("executed draw is shown on picked rows and missing files are flagged", asyn
     assert.ok(labels.includes("✓ 0.73"));
     assert.ok(labels.includes("Pool: 1 of 1"));
 });
+
+test("strength_step sits after the range and old workflows keep seed and pool", async () => {
+    const { getExtension } = setup();
+    const widget = (name, value) => ({ name, value });
+    class Node {
+        size = [520, 200];
+        widgets = [widget("lora_count", 3), widget("strength_min", 0.5), widget("strength_max", 1),
+            widget("seed", 0), widget("control_after_generate", "randomize"),
+            widget("lora_pool", "[]"), widget("strength_step", 0.01)];
+        computeSize() { return [520, 200]; }
+        setSize(size) { this.size = size; }
+        setDirtyCanvas() {}
+    }
+    await getExtension().beforeRegisterNodeDef(Node, { name: "SzandorRandomLoraStack" });
+    const names = node => Array.from(node.widgets, item => item.name);
+    const values = node => Object.fromEntries(node.widgets.map(item => [item.name, item.value]));
+    const pool = '[{"name":"a.safetensors","trigger":"x"}]';
+
+    const legacy = new Node();
+    legacy.onNodeCreated();
+    assert.deepEqual(names(legacy), ["lora_count", "strength_min", "strength_max", "strength_step",
+        "seed", "control_after_generate", "lora_pool"]);
+    // The host restores saved values by position before onConfigure runs.
+    const saved = [4, 0.3, 1.2, 1234, "fixed", pool];
+    saved.forEach((value, index) => { legacy.widgets[index].value = value; });
+    legacy.onConfigure({ widgets_values: saved });
+    assert.deepEqual(values(legacy), { lora_count: 4, strength_min: 0.3, strength_max: 1.2,
+        strength_step: 0.01, seed: 1234, control_after_generate: "fixed", lora_pool: values(legacy).lora_pool });
+    assert.equal(legacy._szandorRandomLoraWidget.rows[0].name, "a.safetensors");
+
+    const current = new Node();
+    current.onNodeCreated();
+    const savedNow = [4, 0.3, 1.2, 0.5, 99, "randomize", pool];
+    savedNow.forEach((value, index) => { current.widgets[index].value = value; });
+    current.onConfigure({ widgets_values: savedNow });
+    assert.equal(values(current).strength_step, 0.5);
+    assert.equal(values(current).seed, 99);
+    assert.equal(current._szandorRandomLoraWidget.rows.length, 1);
+});
