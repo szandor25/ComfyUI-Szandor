@@ -96,6 +96,24 @@ class GatewayTests(unittest.TestCase):
                     del expected["seed"]
                 self.assertEqual(self.create.call_args.kwargs, expected)
 
+    def test_claude_omits_temperature_and_budget(self):
+        for model in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"):
+            for temperature in (0.0, 0.7, 1.0, 2.0):
+                with self.subTest(model=model, temperature=temperature):
+                    self.assertEqual(self.generate("Anthropic (Claude)", model, temperature), ("answer",))
+                    expected = self.expected_payload(model)
+                    expected["max_tokens"] = 4096
+                    self.assertEqual(self.create.call_args.kwargs, expected)
+
+    def test_claude_rejects_json_object_and_efforts_before_api_call(self):
+        for options in ({"output_format": "json_object"}, {"reasoning_effort": "high"},
+                        {"max_tokens": 128001}):
+            with self.subTest(options=options):
+                self.create.reset_mock()
+                result = self.generate("Anthropic (Claude)", "claude-opus-5-5", **options)
+                self.assertTrue(result[0].startswith("Settings error"), result[0])
+                self.create.assert_not_called()
+
     def test_astra_token_exhaustion_keeps_helpful_warning(self):
         self.create.return_value.choices[0].message.content = None
         self.create.return_value.choices[0].finish_reason = "length"
@@ -204,7 +222,8 @@ class GatewayTests(unittest.TestCase):
         self.create.return_value.choices[0].message.content = '{"text":"answer"}'
         for provider, model in (("OpenAI", "gpt-6-astra"), ("OpenAI", "gpt-5.6-sol"),
                                 ("OpenAI", "gpt-4o"), ("Alibaba Qwen", "qwen3.7-plus"),
-                                ("Alibaba Qwen", "qwen3.8-flash"), ("X.AI (Grok)", "grok-4.6")):
+                                ("Alibaba Qwen", "qwen3.8-flash"), ("X.AI (Grok)", "grok-4.6"),
+                                ("Anthropic (Claude)", "claude-opus-5-5")):
             with self.subTest(model=model):
                 result = self.generate(provider, model, output_format="json_schema")
                 self.assertEqual(json.loads(result[0]), {"text": "answer"})

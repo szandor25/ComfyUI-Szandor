@@ -50,6 +50,13 @@ MODEL_PROFILES = {
         "grok-4.5": {"efforts": ("low", "medium", "high", "xhigh")},
         "grok-4.6": {"efforts": ("low", "medium", "high", "xhigh")},
     },
+    # Anthropic's OpenAI-compatible endpoint ignores reasoning_effort, rejects
+    # temperature below 1 on these models and accepts only strict json_schema.
+    "Anthropic (Claude)": {
+        "claude-opus-5-5": {"efforts": (), "max_tokens": 128000, "temperature": False, "json_object": False},
+        "claude-sonnet-5-5": {"efforts": (), "max_tokens": 128000, "temperature": False, "json_object": False},
+        "claude-haiku-5-5": {"efforts": (), "max_tokens": 128000, "temperature": False, "json_object": False},
+    },
 }
 
 
@@ -134,6 +141,8 @@ def _apply_generation_options(payload, provider, model, thinking_budget, reasoni
     if profile is None:
         raise ValueError(f"{model}: {output_format} support is not confirmed; choose output_format=text.")
     if output_format == "json_object":
+        if profile.get("json_object") is False:
+            raise ValueError(f"{model}: json_object is not supported; choose json_schema or text.")
         payload["response_format"] = {"type": "json_object"}
         payload["messages"][0]["content"] += "\n\nReturn only a valid JSON object, without Markdown fences."
         return "chat"
@@ -255,7 +264,7 @@ class UniversalLLMNode:
     RETURN_NAMES = ("text_output",)
     FUNCTION = "generate"
     CATEGORY = "Szandor/LLM"
-    DESCRIPTION = "Text generation through OpenAI, DeepSeek, X.AI (Grok) or Alibaba Qwen, configured in config.json."
+    DESCRIPTION = "Text generation through OpenAI, Anthropic (Claude), DeepSeek, X.AI (Grok) or Alibaba Qwen, configured in config.json."
 
     def generate(self, prompt, selected_model, instruction_file, system_instruction_fallback,
                  temperature, max_tokens, thinking_budget=0, seed=0, reasoning_effort="auto",
@@ -324,7 +333,9 @@ class UniversalLLMNode:
                 payload["max_completion_tokens"] = max_tokens
             else:
                 payload["max_tokens"] = max_tokens
-                payload["temperature"] = temperature
+                # Claude przez endpoint zgodny z OpenAI odrzuca temperature < 1.
+                if profile is None or profile.get("temperature", True):
+                    payload["temperature"] = temperature
 
             # Gemini nie obsługuje parametru seed przez OpenAI-compatible endpoint
             if provider_name != "Google (Gemini)":

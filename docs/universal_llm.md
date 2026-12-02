@@ -53,7 +53,8 @@ jest bieżąca. Błędy i odpowiedzi ucięte przez limit tokenów nie trafiają 
 historii. ComfyUI nie uruchamia ponownie węzła z niezmienionymi wejściami, więc
 aby zadać to samo pytanie jeszcze raz, zmień prompt albo `seed`.
 
-`temperature` pozostaje pomijane dla OpenAI GPT-5 i GPT-6 Astra. W trybie
+`temperature` pozostaje pomijane dla OpenAI GPT-5 i GPT-6 Astra oraz dla
+modeli Claude (endpoint Anthropic odrzuca na nich wartości poniżej 1). W trybie
 myślenia DeepSeek ten parametr nie steruje odpowiedzią. Zmiana poziomu
 rozumowania nie jest odpowiednikiem zmiany kreatywności.
 
@@ -74,8 +75,18 @@ node nie zastępuje wybranego modelu innym.
 | Grok 4-1 Fast Reasoning | brak — pozostawione `auto` dla starego aliasu | Chat Completions |
 | Grok 4.5 | `low`, `medium`, `high`; `xhigh` mapowane na `high` | Chat Completions |
 | Grok 4.6 | `low`, `medium`, `high`, `xhigh` | Chat Completions |
+| Claude Opus 5.5 / Sonnet 5.5 / Haiku 5.5 | brak — wybierz `auto` | Chat Completions (bez `json_object`) |
 
 Wszystkie powyższe modele używają Chat Completions dla `text` i `json_object`.
+
+Claude działa przez endpoint Anthropic zgodny z OpenAI
+(`https://api.anthropic.com/v1/`, klucz `ANTHROPIC_API_KEY`). Myślenie jest
+tam zawsze włączone i nie da się nim sterować — endpoint ignoruje
+`reasoning_effort` i `seed`, a `thinking_budget` node pomija. Myślenie zużywa
+ten sam limit `max_tokens` (maks. 128000), więc ustaw co najmniej kilka
+tysięcy; przy zbyt małym limicie odpowiedź wraca pusta z ostrzeżeniem.
+`json_object` zwraca w tym endpoincie błąd, dlatego node blokuje go lokalnie;
+`json_schema` działa. Licznik tokenów nie pokazuje tokenów myślenia.
 DeepSeek przełącza się na Responses **tylko dla `json_schema`**, ponieważ jego
 Chat Completions obsługuje `json_object`, ale nie `json_schema`. Ta ścieżka
 nie wysyła parametrów specyficznych dla Chat, takich jak `seed`.
@@ -138,6 +149,8 @@ Reguły sprawdzono 2026-09-19 w dokumentacji dostawców:
 - xAI: [rozumowanie](https://docs.x.ai/developers/model-capabilities/text/reasoning),
   [Structured Outputs](https://docs.x.ai/developers/model-capabilities/text/structured-outputs),
   [stare aliasy](https://docs.x.ai/developers/migration/may-15-retirement).
+- Anthropic (sprawdzono 2026-12-02):
+  [zgodność z OpenAI SDK](https://platform.claude.com/docs/en/api/openai-sdk).
 
 Testy bez kluczy i połączeń sieciowych:
 `python -m unittest discover -s tests -p 'test_universal_llm.py' -v`.
