@@ -13,9 +13,6 @@ export const LEGACY_VALUES = {
     SzandorSaveAsSource: {
         on_exists: { numeruj: "increment", nadpisz: "overwrite", "pomiń": "skip" },
     },
-    SzandorMusicVideoDirector: {
-        backend: { "MiniMax H3 (płatne API)": "MiniMax H3 (paid API)", "Lokalny workflow (bez API)": "Local workflow (no API)" },
-    },
 };
 
 export function legacyValue(nodeType, widgetName, value) {
