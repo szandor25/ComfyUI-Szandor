@@ -414,8 +414,10 @@ function makePreviewWidget(node) {
         thumb: null,
         loading: false,
         stale: false,
+        _firstRect: null,
         _leftArrowRect: null,
         _rightArrowRect: null,
+        _lastRect: null,
         _refreshRect: null,
 
         computeSize(width) {
@@ -506,18 +508,20 @@ function makePreviewWidget(node) {
             ctx.textAlign = "center";
             ctx.textBaseline = "middle";
 
-            this._leftArrowRect = { x: PAD + 4, y: rowYLocal, w: arrowW, h: rowH };
-            ctx.fillStyle = hasImages ? "#333" : "#222";
-            ctx.fillRect(this._leftArrowRect.x, rowY, arrowW, rowH);
-            ctx.fillStyle = hasImages ? "#ddd" : "#555";
-            ctx.font = "bold 12px sans-serif";
-            ctx.fillText("◀", this._leftArrowRect.x + arrowW / 2, rowY + rowH / 2 + 1);
+            const gap = 3;
+            const drawButton = (x, label) => {
+                ctx.fillStyle = hasImages ? "#333" : "#222";
+                ctx.fillRect(x, rowY, arrowW, rowH);
+                ctx.fillStyle = hasImages ? "#ddd" : "#555";
+                ctx.font = "bold 12px sans-serif";
+                ctx.fillText(label, x + arrowW / 2, rowY + rowH / 2 + 1);
+                return { x, y: rowYLocal, w: arrowW, h: rowH };
+            };
 
-            this._rightArrowRect = { x: width - PAD - 4 - arrowW, y: rowYLocal, w: arrowW, h: rowH };
-            ctx.fillStyle = hasImages ? "#333" : "#222";
-            ctx.fillRect(this._rightArrowRect.x, rowY, arrowW, rowH);
-            ctx.fillStyle = hasImages ? "#ddd" : "#555";
-            ctx.fillText("▶", this._rightArrowRect.x + arrowW / 2, rowY + rowH / 2 + 1);
+            this._firstRect = drawButton(PAD + 4, "|◀");
+            this._leftArrowRect = drawButton(this._firstRect.x + arrowW + gap, "◀");
+            this._lastRect = drawButton(width - PAD - 4 - arrowW, "▶|");
+            this._rightArrowRect = drawButton(this._lastRect.x - gap - arrowW, "▶");
 
             const refreshW = 22;
             this._refreshRect = { x: this._rightArrowRect.x - 6 - refreshW, y: rowYLocal, w: refreshW, h: rowH };
@@ -589,6 +593,14 @@ function makePreviewWidget(node) {
                 return true;
             }
             if (!this.images.length) return false;
+            if (inRect(this._firstRect)) {
+                this.setIndex(0);
+                return true;
+            }
+            if (inRect(this._lastRect)) {
+                this.setIndex(this.images.length - 1);
+                return true;
+            }
             if (inRect(this._leftArrowRect)) {
                 this.setIndex((this.index - 1 + this.images.length) % this.images.length);
                 return true;
