@@ -40,6 +40,18 @@ class Host {
 await app.extensions.find(e => e.name === 'Szandor.DirectoryImageLoader').beforeRegisterNodeDef(Host, { name: 'SzandorDirectoryImageLoader' });
 window.directoryNode = new Host([{ name: 'directory', value: ${JSON.stringify(initial)} }, { name: 'filename', value: '' }]);
 directoryNode.onNodeCreated();
+const combo = (name, value) => ({ name, value, callback() {} });
+window.randomNode = new Host([{ name: 'directory', value: ${JSON.stringify(initial)} }, { name: 'filename', value: '' },
+  combo('sort_by', 'name A→Z'), combo('mode', 'by seed'), combo('seed', 1), combo('control_after_generate', 'randomize')]);
+randomNode.onNodeCreated();
+window.selectedNode = new Host([{ name: 'directory', value: ${JSON.stringify(initial)} }, { name: 'filename', value: '' },
+  combo('sort_by', 'name A→Z'), combo('mode', 'selected file'), combo('seed', 0), combo('control_after_generate', 'randomize')]);
+selectedNode.onNodeCreated();
+window.drawRandom = () => {
+  const ctx = document.createElement('canvas').getContext('2d');
+  randomNode._szandorPreview.last_y = 0;
+  randomNode._szandorPreview.draw(ctx, randomNode, 520, 0);
+};
 class StackHost {
   constructor() { this.size = [520, 180]; this.properties = {}; this.widgets = [{ name: 'lora_stack', value: JSON.stringify([
     { name: 'portraits/kirade_solas.safetensors', enabled: true, strength: 1, trigger: 'kirade_solas', use_trigger: true },
@@ -95,6 +107,14 @@ const server = createServer(async (req, res) => {
                 const send = () => res.end(JSON.stringify({ images: folder?.images ?? [], signature: directory }));
                 if (directory === initial) setTimeout(send, 120); else send();
                 return;
+            }
+            if (url.pathname === "/szandor/dir-image-pick") {
+                const images = folder?.images ?? [];
+                const index = images.length ? Number(url.searchParams.get("seed")) % images.length : -1; // seed mod count
+                res.end(JSON.stringify({ filename: images[index] ?? "", index, count: images.length })); return;
+            }
+            if (url.pathname === "/szandor/dir-image-info") {
+                res.end(JSON.stringify({ width: 1024, height: 768, format: "AVIF", mode: "RGB", size: "245.3 KB", modified: "2026-12-01 12:34" })); return;
             }
             if (url.pathname === "/szandor/loras") { res.end(JSON.stringify({ loras: ["portraits/kirade_solas.safetensors", "styles/soft_light.safetensors"] })); return; }
             if (url.pathname === "/szandor/lora-triggers") { res.end(JSON.stringify({ trigger: "from file", suggestions: [{ text: "portrait", source: "class_tokens" }] })); return; }
@@ -190,6 +210,32 @@ try {
     await evaluate(`directoryNode._szandorDirWidget.commit(${JSON.stringify(initial)}); directoryNode._szandorDirWidget.commit(${JSON.stringify(sibling)}, 'obraz #10.png')`);
     await new Promise(resolve => setTimeout(resolve, 250));
     assert.equal(await evaluate("directoryNode._szandorPreview.value"), "obraz #10.png");
+    // Random mode: the preview shows the pick for the current seed, the dice rolls a new seed,
+    // and an execution result switches to the image actually loaded.
+    const preview = "randomNode._szandorPreview";
+    await waitFor(`${preview}.value === 'image10.png' && ${preview}.seedState?.kind === 'next' && ${preview}.info?.format === 'AVIF'`);
+    assert.deepEqual(await evaluate("randomNode.widgets.map(w => w.name)"),
+        ["directory", "filename", "sort_by", "mode", "seed", "control_after_generate"]);
+    assert.equal(await evaluate("randomNode.widgets.at(-1).value"), "randomize");
+    assert.equal(await evaluate("selectedNode.widgets.at(-1).value"), "fixed");
+    await evaluate("randomNode.widgets.find(w => w.name === 'seed').value = 2; drawRandom()");
+    await waitFor(`${preview}.value === 'image2.png' && ${preview}.seedState.seed === 2`);
+    await evaluate(`drawRandom(); ${preview}.mouse({ type: 'pointerdown' }, [${preview}._diceRect.x + 5, ${preview}._diceRect.y + 5])`);
+    await waitFor(`${preview}.seedState.seed !== 2 && ${preview}.seedState.seed === randomNode.widgets.find(w => w.name === 'seed').value`);
+    // Arrows set the seed to the neighbouring image; |◀ selects seed 0.
+    await evaluate(`drawRandom(); ${preview}.mouse({ type: 'pointerdown' }, [${preview}._firstRect.x + 5, ${preview}._firstRect.y + 5])`);
+    await waitFor(`${preview}.value === 'image2.png' && randomNode.widgets.find(w => w.name === 'seed').value === 0`);
+    await evaluate(`${preview}.mouse({ type: 'pointerdown' }, [${preview}._rightArrowRect.x + 5, ${preview}._rightArrowRect.y + 5])`);
+    await waitFor(`${preview}.value === 'image10.png' && randomNode.widgets.find(w => w.name === 'seed').value === 1`);
+    await evaluate("randomNode.onExecuted({ szandor_dir_loaded: [{ filename: 'image10.png', mode: 'by seed', seed: 5 }] })");
+    await waitFor(`${preview}.value === 'image10.png' && ${preview}.seedState.kind === 'last' && ${preview}.seedState.seed === 5`);
+    await evaluate("drawRandom()");
+    await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(await evaluate(`${preview}.seedState.kind`), "last");
+    await evaluate("const m = randomNode.widgets.find(w => w.name === 'mode'); m.value = 'selected file'; m.callback(m.value)");
+    assert.equal(await evaluate("randomNode.widgets.at(-1).value"), "fixed");
+    await evaluate("drawRandom()");
+    assert.equal(await evaluate(`${preview}._diceRect`), null);
     await evaluate("stack.mouse({type:'pointerdown'}, [475, 522])");
     await waitFor("document.querySelector('textarea[aria-label=Notes]') !== null");
     await evaluate("document.querySelector('textarea[aria-label=Notes]').value = 'Uwagi: najlepsza siła 0,75.\\nDobrze działa z miękkim światłem.'");
@@ -204,7 +250,7 @@ try {
     assert.equal(await evaluate("stack.rows[1].strength"), 0.75);
     await screenshot("nodes");
     assert.deepEqual(errors, []);
-    console.log("PASS: canvas Browse button, parent/sibling navigation, image selection, Cancel, empty/missing folders, roots, stale requests, notes save/restore and metadata isolation, strength controls.");
+    console.log("PASS: by-seed mode pick/dice/arrows/last run, canvas Browse button, parent/sibling navigation, image selection, Cancel, empty/missing folders, roots, stale requests, notes save/restore and metadata isolation, strength controls.");
 } finally {
     chrome.kill();
     await new Promise(resolve => chrome.exitCode !== null ? resolve() : chrome.once("exit", resolve));

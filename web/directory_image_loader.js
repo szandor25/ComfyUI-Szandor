@@ -5,12 +5,14 @@ const NODE_TYPE = "SzandorDirectoryImageLoader";
 const MIN_WIDTH = 280;
 const DIR_ROW_H = 30;
 const ARROW_ROW_H = 26;
-const INFO_ROW_H = 34;
+const INFO_ROW_H = 64;
 const DEFAULT_PREVIEW_H = 220;
 const PAD = 8;
 const POLL_MS = 5000;
 const HISTORY_KEY = "szandor.dirImageLoader.recentDirs";
 const HISTORY_MAX = 10;
+const RANDOM_SEED_MAX = 1125899906842624; // jak „randomize” w ComfyUI (bezpieczne liczby całkowite w JS)
+const SEED_MODE = "by seed";
 
 // ─── historia ostatnio wybieranych katalogów (localStorage, wspólna dla node'a) ─
 
@@ -164,6 +166,41 @@ function fetchThumb(directory, name) {
             `/szandor/dir-image-view?directory=${encodeURIComponent(directory)}&filename=${encodeURIComponent(name)}`
         );
     });
+}
+
+const infoCache = new Map();
+
+function clearFolderCaches(directory) {
+    const prefix = `${directory} `;
+    for (const cache of [thumbCache, infoCache]) {
+        for (const key of [...cache.keys()]) if (key.startsWith(prefix)) cache.delete(key);
+    }
+}
+
+async function fetchInfo(directory, name) {
+    if (!directory || !name) return null;
+    const key = thumbKey(directory, name);
+    if (infoCache.has(key)) return infoCache.get(key);
+    try {
+        const query = `directory=${encodeURIComponent(directory)}&filename=${encodeURIComponent(name)}`;
+        const res = await api.fetchApi(`/szandor/dir-image-info?${query}`);
+        if (!res.ok) return null;
+        const info = await res.json();
+        infoCache.set(key, info);
+        return info;
+    } catch {
+        return null;
+    }
+}
+
+async function pickBySeed(directory, sort, seed) {
+    try {
+        const query = `directory=${encodeURIComponent(directory)}&sort=${encodeURIComponent(sort || "")}&seed=${encodeURIComponent(seed)}`;
+        const res = await api.fetchApi(`/szandor/dir-image-pick?${query}`);
+        return res.ok ? await res.json() : null;
+    } catch {
+        return null;
+    }
 }
 
 async function listImages(directory, sort) {
@@ -412,8 +449,13 @@ function makePreviewWidget(node) {
         index: -1,
         signature: "",
         thumb: null,
+        info: null,
+        // Tryb random: { kind: "next" | "last", seed } — czy podgląd pokazuje obraz następnego, czy ostatniego uruchomienia.
+        seedState: null,
+        _seedKey: null,
         loading: false,
         stale: false,
+        _diceRect: null,
         _firstRect: null,
         _leftArrowRect: null,
         _rightArrowRect: null,
@@ -430,6 +472,76 @@ function makePreviewWidget(node) {
 
         currentSort() {
             return node._szandorSortWidget?.value || "";
+        },
+
+        isSeedMode() {
+            return node._szandorModeWidget?.value === SEED_MODE;
+        },
+
+        currentSeed() {
+            return node._szandorSeedWidget?.value ?? 0;
+        },
+
+        seedKey() {
+            return `${this.currentDirectory()}|${this.currentSort()}|${this.currentSeed()}`;
+        },
+
+        // Pokazuje obraz, który tryb „by seed” wczyta przy następnym uruchomieniu (dla bieżącego seeda).
+        async syncSeed(allowRelist = true) {
+            const directory = this.currentDirectory();
+            const sort = this.currentSort();
+            const seed = this.currentSeed();
+            this._seedKey = this.seedKey();
+            const request = this._seedVersion = (this._seedVersion ?? 0) + 1;
+            if (!directory) return;
+            const pick = await pickBySeed(directory, sort, seed);
+            if (request !== this._seedVersion || !this.isSeedMode() || directory !== this.currentDirectory()) return;
+            if (!pick?.filename) return;
+            const idx = this.images.indexOf(pick.filename);
+            if (idx < 0 && allowRelist) {
+                await this.reloadList(pick.filename);
+                if (request === this._seedVersion) await this.syncSeed(false);
+                return;
+            }
+            this.seedState = { kind: "next", seed };
+            await this.setIndex(idx, true);
+        },
+
+        setSeed(value) {
+            const seedWidget = node._szandorSeedWidget;
+            if (!seedWidget) return;
+            seedWidget.value = value;
+            seedWidget.callback?.(seedWidget.value);
+            this.syncSeed();
+        },
+
+        roll() {
+            this.setSeed(Math.floor(Math.random() * RANDOM_SEED_MAX));
+        },
+
+        // Po wykonaniu: w trybie „by seed” pokaż obraz, który faktycznie został wczytany.
+        async showLoaded(loaded) {
+            if (!loaded || loaded.mode !== SEED_MODE || !this.isSeedMode()) return;
+            this._seedVersion = (this._seedVersion ?? 0) + 1;
+            this._seedKey = this.seedKey();
+            let idx = this.images.indexOf(loaded.filename);
+            if (idx < 0) {
+                await this.reloadList(loaded.filename);
+                idx = this.images.indexOf(loaded.filename);
+            }
+            this.seedState = { kind: "last", seed: loaded.seed };
+            await this.setIndex(idx, true);
+        },
+
+        // Odczytuje listę plików bez zmiany zaznaczenia (używane, gdy wybrany plik jest nowszy niż lista).
+        async reloadList(wanted) {
+            const directory = this.currentDirectory();
+            const { images, signature } = await listImages(directory, this.currentSort());
+            if (directory !== this.currentDirectory()) return;
+            this.images = images || [];
+            this.signature = signature || "";
+            this.stale = false;
+            this.index = this.images.indexOf(wanted ?? this.value);
         },
 
         async refresh(preferredName) {
@@ -460,6 +572,10 @@ function makePreviewWidget(node) {
             this.stale = false;
             this.loading = false;
 
+            if (this.isSeedMode()) {
+                await this.syncSeed(false);
+                if (request !== this._refreshVersion || this.index >= 0 || !this.images.length) return;
+            }
             let idx = this.images.indexOf(wanted);
             if (idx < 0) idx = this.images.length ? 0 : -1;
             await this.setIndex(idx, true);
@@ -471,12 +587,14 @@ function makePreviewWidget(node) {
             this.index = idx;
             this.value = idx >= 0 ? this.images[idx] : "";
             this.thumb = null;
+            this.info = null;
             node.setDirtyCanvas(true, true);
             if (this.value) {
                 const directory = this.currentDirectory();
-                const thumb = await fetchThumb(directory, this.value);
+                const [thumb, info] = await Promise.all([fetchThumb(directory, this.value), fetchInfo(directory, this.value)]);
                 if (request !== this._selectionVersion || directory !== this.currentDirectory()) return;
                 this.thumb = thumb;
+                this.info = info;
             }
             node.setDirtyCanvas(true, true);
         },
@@ -489,6 +607,12 @@ function makePreviewWidget(node) {
             const height = ARROW_ROW_H + DEFAULT_PREVIEW_H + INFO_ROW_H;
             const top = y;
             const hasImages = this.images.length > 0;
+            const bySeed = this.isSeedMode();
+            // Seed zmieniony z zewnątrz (wpisany, control_after_generate po kolejkowaniu) → pokaż obraz następnego uruchomienia.
+            if (bySeed && !this.loading && this._seedKey !== this.seedKey()) {
+                queueMicrotask(() => this.syncSeed());
+                this._seedKey = this.seedKey();
+            }
 
             ctx.fillStyle = "#181818";
             ctx.fillRect(PAD, top, width - PAD * 2, height);
@@ -522,6 +646,17 @@ function makePreviewWidget(node) {
             this._leftArrowRect = drawButton(this._firstRect.x + arrowW + gap, "◀");
             this._lastRect = drawButton(width - PAD - 4 - arrowW, "▶|");
             this._rightArrowRect = drawButton(this._lastRect.x - gap - arrowW, "▶");
+            if (bySeed) {
+                // Kostka: nowy losowy seed (strzałki w tym trybie ustawiają seed).
+                this._diceRect = { x: this._leftArrowRect.x + arrowW + 6, y: rowYLocal, w: arrowW, h: rowH };
+                ctx.fillStyle = hasImages ? "#4a3f1e" : "#222";
+                ctx.fillRect(this._diceRect.x, rowY, arrowW, rowH);
+                ctx.fillStyle = hasImages ? "#ffd27a" : "#555";
+                ctx.font = "12px sans-serif";
+                ctx.fillText("🎲", this._diceRect.x + arrowW / 2, rowY + rowH / 2 + 1);
+            } else {
+                this._diceRect = null;
+            }
 
             const refreshW = 22;
             this._refreshRect = { x: this._rightArrowRect.x - 6 - refreshW, y: rowYLocal, w: refreshW, h: rowH };
@@ -566,20 +701,36 @@ function makePreviewWidget(node) {
                 ctx.fillText(msg, width / 2, thumbTop + thumbH / 2);
             }
 
-            // ── info row (nazwa + rozdzielczość) ──
+            // ── info (nazwa, rozdzielczość / format / rozmiar, data, stan losowania) ──
             const infoTop = top + height - INFO_ROW_H;
+            const fit = (text, font) => {
+                ctx.font = font;
+                const maxW = width - PAD * 2 - 12;
+                let shown = text;
+                while (shown.length > 1 && ctx.measureText(shown).width > maxW) shown = shown.slice(1);
+                return shown === text ? text : "…" + shown;
+            };
             ctx.fillStyle = "#ccc";
-            ctx.font = "11px monospace";
-            const name = this.value || "";
-            const shownName = name.length > 42 ? "…" + name.slice(-39) : (name || "-");
-            ctx.fillText(shownName, width / 2, infoTop + 12);
+            ctx.fillText(fit(this.value || "-", "11px monospace"), width / 2, infoTop + 9);
 
-            ctx.fillStyle = "#888";
-            ctx.font = "10px monospace";
-            const resText = this.thumb
-                ? `${this.thumb.naturalWidth || this.thumb.width} × ${this.thumb.naturalHeight || this.thumb.height}`
-                : "";
-            ctx.fillText(resText, width / 2, infoTop + 26);
+            const info = this.info;
+            const parts = [];
+            if (info?.width) parts.push(`${info.width} × ${info.height}`);
+            else if (this.thumb) parts.push(`${this.thumb.naturalWidth || this.thumb.width} × ${this.thumb.naturalHeight || this.thumb.height}`);
+            if (info?.format) parts.push(info.format);
+            if (info?.size) parts.push(info.size);
+            ctx.fillStyle = "#999";
+            ctx.fillText(fit(parts.join(" · "), "10px monospace"), width / 2, infoTop + 23);
+            ctx.fillStyle = "#777";
+            const modified = info?.error || (info?.modified ? `modified ${info.modified}` : "");
+            ctx.fillText(fit(modified, "10px monospace"), width / 2, infoTop + 36);
+
+            if (bySeed && this.value && this.seedState) {
+                const { kind, seed } = this.seedState;
+                ctx.fillStyle = kind === "last" ? "#8fd18f" : "#ffd27a";
+                const label = kind === "last" ? `loaded in last run · seed ${seed}` : `next run · seed ${seed}`;
+                ctx.fillText(fit(label, "10px sans-serif"), width / 2, infoTop + 51);
+            }
         },
 
         mouse(event, pos) {
@@ -589,10 +740,25 @@ function makePreviewWidget(node) {
             const inRect = r => r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 
             if (inRect(this._refreshRect)) {
+                clearFolderCaches(this.currentDirectory());
                 this.refresh(this.value);
                 return true;
             }
             if (!this.images.length) return false;
+            if (inRect(this._diceRect)) {
+                this.roll();
+                return true;
+            }
+            if (this.isSeedMode()) {
+                // Strzałki ustawiają seed tak, by wskazywał sąsiedni / pierwszy / ostatni obraz (seed mod liczba obrazów).
+                const n = this.images.length;
+                const at = Math.max(this.index, 0);
+                if (inRect(this._firstRect)) { this.setSeed(0); return true; }
+                if (inRect(this._lastRect)) { this.setSeed(n - 1); return true; }
+                if (inRect(this._leftArrowRect)) { this.setSeed((at - 1 + n) % n); return true; }
+                if (inRect(this._rightArrowRect)) { this.setSeed((at + 1) % n); return true; }
+                return false;
+            }
             if (inRect(this._firstRect)) {
                 this.setIndex(0);
                 return true;
@@ -642,23 +808,43 @@ app.registerExtension({
             const fnIdx = node.widgets?.findIndex(w => w.name === "filename") ?? -1;
             if (fnIdx >= 0) node.widgets.splice(fnIdx, 1);
 
-            // Combo sortowania przenosimy na koniec, bo wartości widgetów są odtwarzane
-            // pozycyjnie — stare workflowy ([directory, filename]) dostaną wtedy domyślne sortowanie.
-            const sortIdx = node.widgets?.findIndex(w => w.name === "sort_by") ?? -1;
-            const sortWidget = sortIdx >= 0 ? node.widgets.splice(sortIdx, 1)[0] : null;
+            // Pozostałe widgety (sort_by, mode, seed, control_after_generate) przenosimy za podgląd
+            // w ich kolejności, bo wartości widgetów są odtwarzane pozycyjnie — stare workflowy
+            // ([directory, filename] lub [directory, filename, sort_by]) dostaną wartości domyślne.
+            const rest = node.widgets ? node.widgets.splice(0, node.widgets.length) : [];
+            const sortWidget = rest.find(w => w.name === "sort_by") ?? null;
+            const modeWidget = rest.find(w => w.name === "mode") ?? null;
+            const seedWidget = rest.find(w => w.name === "seed") ?? null;
+            const controlWidget = rest.find(w => w.name === "control_after_generate") ?? null;
 
             const preview = makePreviewWidget(node);
             const dirWidget = makeDirectoryWidget(node, initialDir, (_directory, filename) => preview.refresh(filename));
-            node.widgets.push(dirWidget, preview);
+            node.widgets ??= [];
+            node.widgets.push(dirWidget, preview, ...rest);
             node._szandorPreview = preview;
             node._szandorDirWidget = dirWidget;
+            node._szandorSortWidget = sortWidget;
+            node._szandorModeWidget = modeWidget;
+            node._szandorSeedWidget = seedWidget;
             if (sortWidget) {
-                node.widgets.push(sortWidget);
-                node._szandorSortWidget = sortWidget;
                 const origCallback = sortWidget.callback;
                 sortWidget.callback = function () {
                     const result = origCallback?.apply(this, arguments);
                     preview.refresh(preview.value);
+                    return result;
+                };
+            }
+            // Nowy node: wybrany plik nie potrzebuje zmiany seeda; „by seed” włącza „randomize”
+            // (losowy obraz przy każdym Run) — można go zmienić na fixed / increment / decrement.
+            if (controlWidget && modeWidget?.value !== SEED_MODE) controlWidget.value = "fixed";
+            if (modeWidget) {
+                const origCallback = modeWidget.callback;
+                modeWidget.callback = function () {
+                    const result = origCallback?.apply(this, arguments);
+                    if (controlWidget) controlWidget.value = modeWidget.value === SEED_MODE ? "randomize" : "fixed";
+                    preview.seedState = null;
+                    if (modeWidget.value === SEED_MODE) preview.syncSeed();
+                    node.setDirtyCanvas(true, true);
                     return result;
                 };
             }
@@ -699,6 +885,17 @@ app.registerExtension({
                 const restoredName = preview.value || "";
                 requestAnimationFrame(() => preview.refresh(restoredName));
             }
+            // Starsze workflowy zapisały mniejszy node — powiększ go, aby zmieściły się nowe wiersze.
+            const required = node.computeSize?.();
+            if (required && (node.size[0] < required[0] || node.size[1] < required[1])) {
+                node.setSize([Math.max(node.size[0], required[0]), Math.max(node.size[1], required[1])]);
+            }
+        };
+
+        const origExecuted = nodeType.prototype.onExecuted;
+        nodeType.prototype.onExecuted = function (message, ...args) {
+            origExecuted?.apply(this, [message, ...args]);
+            this._szandorPreview?.showLoaded(message?.szandor_dir_loaded?.[0]);
         };
 
         const origRemoved = nodeType.prototype.onRemoved;
